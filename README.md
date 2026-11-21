@@ -542,6 +542,27 @@ This will create a backup at `/palworld/backups/`
 
 The server will run a save before the backup if rcon is enabled.
 
+To include MOD configuration files outside `Saved/`, create
+`/palworld/backups/backup-paths.txt` and list paths relative to `/palworld/Pal`,
+one file or directory per line:
+With the included Compose bind mount, edit `./palworld/backups/backup-paths.txt`
+on the host.
+
+```text
+# PalDefender settings
+Binaries/Win64/PalDefender/Whitelist.json
+Binaries/Win64/PalDefender/Banlist.json
+Binaries/Win64/PalDefender/Config.json
+```
+
+Blank lines and lines starting with `#` are ignored. Directories include all
+their contents, so list individual settings files if you do not want to include
+other MOD files. Use literal paths; wildcard patterns are not supported.
+`Saved/` is always backed up. A configured path that does not exist causes the
+backup to fail rather than silently omit it. Restoring a backup
+also restores the extra paths stored in that archive; files not included in the
+archive are left unchanged.
+
 ## Restore from a backup
 
 To restore from a backup, use the command:
@@ -561,6 +582,8 @@ The `RCON_ENABLED` environment variable must be set to `true` to use this comman
 
 Locate the backup you want to restore in `/palworld/backups/` and decompress it.
 Need to stop the server before task.
+If the archive contains MOD paths configured in `backup-paths.txt`, copy those
+paths to the same relative locations under `palworld/Pal/` as well.
 
 ```bash
 docker compose down

@@ -164,6 +164,9 @@ jobs:
       - name: Test mod state v3 ownership reconciliation
         run: bash ./tests/test-mod-state.sh
 
+      - name: Test backup path allowlist
+        run: bash ./tests/test-backup-paths.sh
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 

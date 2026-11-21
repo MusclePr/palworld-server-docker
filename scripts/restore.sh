@@ -1,6 +1,8 @@
 #!/bin/bash
 # shellcheck source=scripts/helper_functions.sh
 source "/home/steam/server/helper_functions.sh"
+# shellcheck source=scripts/backup_paths.sh
+source "/home/steam/server/backup_paths.sh"
 
 # Backup file directory path
 BACKUP_DIRECTORY_PATH="/palworld/backups"
@@ -53,6 +55,10 @@ select BACKUP_FILE in "${BACKUP_FILES[@]}"; do
 done
 
 if [ -f "$BACKUP_FILE" ]; then
+    if ! BackupPaths_validateArchive "$BACKUP_FILE"; then
+        exit 1
+    fi
+
     LogInfo "This script has been designed to help you restore; however, I am not responsible for any data loss. It is recommended that you create a backup beforehand, and in the event of script failure, be prepared to restore it manually."
     LogInfo "Do you understand the above and would you like to proceed with this command?"
     read -rp "When you run it, the server will be stopped and the recovery will proceed. (y/n): " RUN_ANSWER
@@ -107,7 +113,11 @@ if [ -f "$BACKUP_FILE" ]; then
             fi
             
             # Decompress the backup file in tmp directory
-            tar -zxvf "$BACKUP_FILE" -C "$TMP_PATH"
+            BackupPaths_extractArchive "$BACKUP_FILE" "$TMP_PATH"
+            if [ ! -d "$TMP_PATH/Saved" ]; then
+                LogError "The selected backup does not contain Saved/."
+                exit 1
+            fi
 
             # Find backup folders
             mapfile -t backup_folders < <(find "$RESTORE_PATH" -name "backup" -type d | sed "s|^$RESTORE_PATH||")
@@ -127,6 +137,7 @@ if [ -f "$BACKUP_FILE" ]; then
 
             # Move the backup file to the restore directory
             \cp -Rf "$TMP_PATH/Saved/" "$RESTORE_PATH"
+            BackupPaths_restoreExtraPaths "$TMP_PATH" "$RESTORE_PATH"
             LogInfo "Clean up the temporary directory."
             rm -rf "$TMP_PATH" "$TMP_SAVE_PATH"
             LogSuccess "Restore Complete"

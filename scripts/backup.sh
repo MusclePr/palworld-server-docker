@@ -1,6 +1,13 @@
 #!/bin/bash
 # shellcheck source=scripts/helper_functions.sh
 source "/home/steam/server/helper_functions.sh"
+# shellcheck source=scripts/backup_paths.sh
+source "/home/steam/server/backup_paths.sh"
+
+BACKUP_PATHS_FILE="/palworld/backups/backup-paths.txt"
+if ! BackupPaths_load "$BACKUP_PATHS_FILE" "/palworld/Pal"; then
+    exit 1
+fi
 
 DiscordMessage "Backup" "${DISCORD_PRE_BACKUP_MESSAGE}" "in-progress" "${DISCORD_PRE_BACKUP_MESSAGE_ENABLED}" "${DISCORD_PRE_BACKUP_MESSAGE_URL}"
 if [ "${REST_API_ENABLED,,}" = true ]; then
@@ -15,7 +22,10 @@ FILE_PATH="/palworld/backups/palworld-save-${DATE}.tar.gz"
 cd /palworld/Pal/ || exit
 
 LogAction "Creating backup"
-tar -zcf "$FILE_PATH" --exclude "backup" "Saved/"
+if ! BackupPaths_createArchive "$FILE_PATH" "/palworld/Pal"; then
+    LogError "Failed to create backup archive."
+    exit 1
+fi
 
 if [ "$(id -u)" -eq 0 ]; then
     chown steam:steam "$FILE_PATH"

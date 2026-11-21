@@ -13,6 +13,12 @@ docker exec -it palworld-server restore
 ```
 
 The `RCON_ENABLED` environment variable must be set to `true` to use this command.
+
+Backups created with `backups/backup-paths.txt` also restore the extra paths
+stored in the selected archive. The current path list does not change the
+contents of an existing backup. Older backups containing only `Saved/` remain
+restorable.
+
 :::warning
 If docker restart is not set to policy `always` or `unless-stopped` then the server will shutdown and
 will need to be manually restarted.
@@ -25,6 +31,8 @@ already uses the needed policy
 
 Locate the backup you want to restore in `/palworld/backups/` and decompress it.
 Need to stop the server before task.
+If the archive contains MOD paths configured in `backup-paths.txt`, copy those
+paths to the same relative locations under `palworld/Pal/` as well.
 
 ```bash
 docker compose down
