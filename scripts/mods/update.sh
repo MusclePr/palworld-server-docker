@@ -3,6 +3,8 @@
 source "/home/steam/server/helper_functions.sh"
 # shellcheck source=scripts/mods/mod_state.sh
 source "/home/steam/server/mods/mod_state.sh"
+# shellcheck source=scripts/mods/depot_downloader.sh
+source "/home/steam/server/mods/depot_downloader.sh"
 
 #-------------------------------------------------
 # Mods env vars
@@ -31,6 +33,8 @@ state_journal_file="/palworld/Mods/.state-journal.json"
 steamcmd_bin="${steamcmd_bin:-/home/steam/steamcmd/steamcmd.sh}"
 steam_login_user_file="/palworld/.steam/.steam-login-user"
 workshop_mods_file="${workshop_mods_file:-/palworld/Mods/workshop-mods.txt}"
+depot_workshop_dir="/palworld/Mods/.depot-workshop"
+WORKSHOP_DOWNLOAD_BACKEND=""
 previous_state='{}'
 v="$(isTrue "${MOD_DEBUG:-false}" && echo "v")"
 download_ue4ss=true
@@ -642,9 +646,12 @@ ModInfo_print() {
     printf '%-14s %-30s %s\n' "Workshop ID" "Package" "Version"
     while IFS=$'\t' read -r wid version; do
         [ -z "${wid}" ] && continue
-        src_dir="$(Workshop_findSourceDir "${wid}" || true)"
-        pkg_name="-"
-        [ -n "${src_dir}" ] && pkg_name="$(Mod_collectPackageName "${src_dir}" "${wid}")"
+        pkg_name="$(jq -r --arg owner "workshop:${wid}" '.packages[$owner].name // empty' <<< "${state_json}")"
+        if [ -z "${pkg_name}" ]; then
+            src_dir="$(Workshop_findSourceDir "${wid}" || true)"
+            pkg_name="-"
+            [ -n "${src_dir}" ] && pkg_name="$(Mod_collectPackageName "${src_dir}" "${wid}")"
+        fi
         printf '%-14s %-30s %s\n' "${wid}" "${pkg_name}" "${version}"
     done < <(printf '%s' "${state_json}" | jq -r '.workshop // {} | to_entries[] | "\(.key)\t\(.value)"')
 
@@ -709,7 +716,7 @@ Workshop_appendId() {
     if [[ "${raw_id}" =~ ^[0-9]+$ ]]; then
         ModTrack_addUnique "${target_array_name}" "${raw_id}"
     else
-        LogWarn "Invalid workshop mod ID: ${raw_id}"
+        LogWarn "Invalid workshop mod ID: ${raw_id}" >&2
     fi
 }
 
@@ -742,7 +749,7 @@ Workshop_readIds() {
     if [[ "${MOD_ID_PALSCHEMA}" =~ ^[0-9]+$ ]]; then
         ids+=("${MOD_ID_PALSCHEMA}")
     else
-        LogInfo "Skipping PalSchema. (MOD_ID_PALSCHEMA=\"${MOD_ID_PALSCHEMA}\")"
+        LogInfo "Skipping PalSchema. (MOD_ID_PALSCHEMA=\"${MOD_ID_PALSCHEMA}\")" >&2
     fi
 
     # Process MOD_IDS environment variable, if set.
@@ -773,6 +780,15 @@ Workshop_findSourceDir() {
     local mod_id="$1"
     local candidate
 
+    if [ "${WORKSHOP_DOWNLOAD_BACKEND}" = "depot" ]; then
+        candidate="${depot_workshop_dir}/current/${mod_id}"
+        if [ -d "${candidate}" ]; then
+            printf '%s' "${candidate}"
+            return 0
+        fi
+        return 1
+    fi
+
     for candidate in \
         "/palworld/.steam/steamapps/workshop/content/${workshop_app_id}/${mod_id}" \
         "/home/steam/Steam/steamapps/workshop/content/${workshop_app_id}/${mod_id}" \
@@ -784,10 +800,78 @@ Workshop_findSourceDir() {
         fi
     done
 
+    if [ -z "${WORKSHOP_DOWNLOAD_BACKEND}" ] && [ -d "${depot_workshop_dir}/current/${mod_id}" ]; then
+        printf '%s' "${depot_workshop_dir}/current/${mod_id}"
+        return 0
+    fi
     return 1
 }
 
-# Download the requested Workshop mods through SteamCMD.
+# Download each item into a fresh cache before publishing the complete set.
+DepotDownloader_downloadMods() {
+    local login_user="$1"
+    shift
+    local -a ids=("$@")
+    local -a auth_args=()
+    local mod_id run_dir item_dir previous_dir saved_user=""
+
+    DepotDownloader_prepareHome || return 1
+    if [ -s "${depot_downloader_home}/login-user" ]; then
+        saved_user="$(_trim "$(head -n1 "${depot_downloader_home}/login-user")")"
+    fi
+    if [ -z "${login_user}" ]; then
+        login_user="${saved_user}"
+    fi
+    if [ -n "${login_user}" ]; then
+        if [ "${login_user}" != "${saved_user}" ]; then
+            LogError "No DepotDownloader login for this Steam account. Run steam-login --depot [workshop-id] [username]."
+            return 1
+        fi
+        if [ ! -d "${depot_downloader_home}/.local/share/IsolatedStorage" ] ||
+           [ -z "$(find "${depot_downloader_home}/.local/share/IsolatedStorage" -name account.config -type f -size +0c -print -quit)" ]; then
+            LogError "DepotDownloader credentials are missing. Run steam-login --depot [workshop-id] [username]."
+            return 1
+        fi
+        auth_args=(-username "${login_user}" -remember-password)
+    fi
+
+    mkdir -p "${depot_workshop_dir}" || return 1
+    run_dir="$(mktemp -d "${depot_workshop_dir}/run.XXXXXXXX")" || return 1
+    for mod_id in "${ids[@]}"; do
+        item_dir="${run_dir}/${mod_id}"
+        mkdir -p "${item_dir}" || { rm -rf "${run_dir}"; return 1; }
+        LogInfo "Downloading Workshop mod ${mod_id} with DepotDownloader..."
+        if ! DepotDownloader_run -app "${workshop_app_id}" -pubfile "${mod_id}" "${auth_args[@]}" -dir "${item_dir}" </dev/null; then
+            LogError "DepotDownloader failed for Workshop mod ${mod_id}. Check its access and DepotDownloader login."
+            rm -rf "${run_dir}"
+            return 1
+        fi
+        if [ -z "$(find "${item_dir}" -path "${item_dir}/.DepotDownloader" -prune -o -type f -print -quit)" ]; then
+            LogError "DepotDownloader returned no files for Workshop mod ${mod_id}."
+            rm -rf "${run_dir}"
+            return 1
+        fi
+        rm -rf "${item_dir}/.DepotDownloader"
+    done
+
+    previous_dir="$(readlink "${depot_workshop_dir}/current" || true)"
+    if ! ln -s "$(basename "${run_dir}")" "${run_dir}.link"; then
+        rm -rf "${run_dir}"
+        return 1
+    fi
+    if ! mv -Tf "${run_dir}.link" "${depot_workshop_dir}/current"; then
+        rm -f "${run_dir}.link"
+        rm -rf "${run_dir}"
+        return 1
+    fi
+    if [[ "${previous_dir}" =~ ^run\.[[:alnum:]]{8}$ ]] && [ "${previous_dir}" != "$(basename "${run_dir}")" ]; then
+        rm -rf "${depot_workshop_dir:?}/${previous_dir}"
+    fi
+    WORKSHOP_DOWNLOAD_BACKEND="depot"
+    return 0
+}
+
+# Download the requested Workshop mods through SteamCMD or DepotDownloader.
 Workshop_downloadMods() {
     local ids=("$@")
     local steamcmd_args=("+login")
@@ -819,10 +903,19 @@ Workshop_downloadMods() {
     fi
 
     LogInfo "Downloading ${#ids[@]} Steam Workshop mod(s)..."
+    if isTrue "${USE_DEPOT_DOWNLOADER:-false}"; then
+        DepotDownloader_downloadMods "${login_user}" "${ids[@]}"
+        return $?
+    fi
     ModLog_debug "${steamcmd_bin} +login ${login_source} +workshop_download_item ... +quit"
     if ! "${steamcmd_bin}" "${steamcmd_args[@]}"; then
-        LogError "SteamCMD reported an error while downloading workshop mods."
-        return 1
+        LogWarn "SteamCMD failed, falling back to DepotDownloader"
+        if ! DepotDownloader_downloadMods "${login_user}" "${ids[@]}"; then
+            LogError "DepotDownloader reported an error while downloading workshop mods."
+            return 1
+        fi
+    else
+        WORKSHOP_DOWNLOAD_BACKEND="steamcmd"
     fi
     return 0
 }

@@ -112,6 +112,48 @@ docker compose up -d
 The helper stores account metadata in `.steam-login-user` under the `/palworld/.steam/`.
 This file is managed automatically by the helper script and usually does not require manual edits.
 
+### DepotDownloader fallback
+
+If SteamCMD fails, the updater tries DepotDownloader. Set `USE_DEPOT_DOWNLOADER=true`
+to use it directly for both server and Workshop downloads. DepotDownloader has its
+own login and cannot use the SteamCMD credentials saved by `steam-login`. Even a
+public item may require a Steam account that owns Palworld; anonymous access can fail.
+
+To prepare its login, approve Steam Guard interactively. The default Workshop ID
+is PalSchema (`3625280368`):
+
+```bash
+docker compose run --rm -it palworld steam-login --depot
+```
+
+This uses `STEAM_USERNAME` or the previously saved SteamCMD username. To specify a
+username explicitly while keeping the default ID, use `steam-login --depot USERNAME`.
+If PalSchema is unavailable to the account, specify another accessible Workshop ID:
+`steam-login --depot WORKSHOP_ID [USERNAME]`.
+
+To save both SteamCMD and DepotDownloader logins in one command, run
+`steam-login --all [WORKSHOP_ID] [USERNAME]`. When `STEAM_PASSWORD` is not set,
+this command prompts once for the password. Steam Guard approval may still be
+required separately for each tool. If the second login fails, the saved SteamCMD
+login remains available and the command reports the partial failure.
+
+Both `--depot` and `--all` accept `STEAM_PASSWORD` when supplied. This avoids
+the password prompt but passes the password to the tools as a process argument,
+which may be visible to other users on the host. `--all` also passes its
+interactively entered password this way. For greater privacy, run the two login
+commands separately without `STEAM_PASSWORD`. Do not persist the password in
+compose or dotenv files.
+
+Keep `/palworld/.steam/depot-downloader` persistent and private:
+it contains DepotDownloader's saved authentication. The updater uses this login
+without prompting; if it expires, reset it and repeat the command. If SteamCMD uses
+an account, the DepotDownloader username must match it.
+
+To remove only the DepotDownloader login, run `steam-login --depot-reset` in
+the container. The existing `steam-login --reset` removes only SteamCMD's login.
+DepotDownloader downloads each requested item into a fresh cache on every sync,
+including update checks, so allow for the extra bandwidth and disk space.
+
 ## Automatic update checks
 
 Set `MOD_UPDATE_CRON_EXPRESSION` to a cron expression to schedule periodic Workshop mod synchronization.
@@ -131,6 +173,8 @@ Healthy sync typically includes:
 
     Check whether `/palworld` is persisted
     and whether one-time login was completed with `steam-login`.
+    If DepotDownloader is used, also complete `steam-login --depot` with an
+    accessible item and verify that the account owns Palworld and can access it.
     See `examples/mods/save-login-credential.sh`
 
 2. Files downloaded but mod not active
