@@ -93,3 +93,7 @@ bUseFixedFrameRate=$USE_FIXED_FRAME_RATE
 FixedFrameRate=$FIXED_FRAME_RATE
 MinDesiredFrameRate=$MIN_DESIRED_FRAME_RATE
 NetClientTicksPerSecond=$NET_CLIENT_TICKS_PER_SECOND
+
+; Suppress Sentry debug logs.
+[/Script/Sentry.SentrySettings]
+Debug=False
