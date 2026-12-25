@@ -13,34 +13,7 @@ if ! ValidateNegativeDeltaRecoverySetting; then
     exit 1
 fi
 
-# Remove old FIFO
-rm -f "${PalServerLog_fifo}"
-
 mkdir -p /palworld/backups
-
-init_steam_home() {
-    # Redirect Steam home to persistent volume.
-    local steam_org_home="/home/steam/Steam"
-    local steam_new_home="/palworld/.steam"
-    if [ ! -L "${steam_org_home}" ] && [ -d "${steam_org_home}" ]; then
-        LogInfo "Redirecting Steam home from ${steam_org_home} to ${steam_new_home}"
-        mkdir -p "${steam_new_home}"
-        cp -auv "${steam_org_home}"/. "${steam_new_home}/" 2>/dev/null || true
-        rm -rf "${steam_org_home}"
-        ln -sfn "${steam_new_home}" "${steam_org_home}"
-    elif [ ! -e "${steam_org_home}" ]; then
-        LogInfo "Creating Steam home at ${steam_new_home} and linking to ${steam_org_home}"
-        mkdir -p "${steam_new_home}"
-        ln -sfn "${steam_new_home}" "${steam_org_home}"
-    elif [ -L "${steam_org_home}" ] && [ -d "${steam_new_home}" ]; then
-        LogInfo "Steam home already redirected to ${steam_new_home}"
-    else
-        LogError "Unexpected state: ${steam_org_home} is a symlink but ${steam_new_home} does not exist or is not a directory."
-        exit 1
-    fi
-    mkdir -p /palworld/.steam/package
-    chmod o+w /palworld/.steam/package
-}
 
 if [[ "$(id -u)" -eq 0 ]] && [[ "$(id -g)" -eq 0 ]]; then
     if [[ "${PUID}" -ne 0 ]] && [[ "${PGID}" -ne 0 ]]; then
@@ -48,15 +21,9 @@ if [[ "$(id -u)" -eq 0 ]] && [[ "$(id -g)" -eq 0 ]]; then
         usermod -o -u "${PUID}" steam
         groupmod -o -g "${PGID}" steam
 
-        LogAction "Initializing Steam home"
-        init_steam_home
-
-        chown -R steam:steam /palworld /home/steam/
-        # Fix WINEPREFIX top-level ownership (O(1), non-recursive).
-        # Wine refuses to use a prefix whose directory is not owned by the running user.
-        if [ -d "${WINEPREFIX:-/opt/wine}" ]; then
-            chown "steam:wine" "${WINEPREFIX:-/opt/wine}" 2>/dev/null \
-                || chown "steam:steam" "${WINEPREFIX:-/opt/wine}" 2>/dev/null || true
+        # Fix ownership of /palworld and /palworld/backups if it is not owned by the steam user.
+        if [ "$(stat -c '%u:%g' /palworld /palworld/backups | uniq)" != "${PUID}:${PGID}" ]; then
+            chown -R steam:steam /palworld
         fi
     else
         LogError "Running as root is not supported, please fix your PUID and PGID!"
@@ -65,10 +32,10 @@ if [[ "$(id -u)" -eq 0 ]] && [[ "$(id -g)" -eq 0 ]]; then
 elif [[ "$(id -u)" -eq 0 ]] || [[ "$(id -g)" -eq 0 ]]; then
    LogError "Running as root is not supported, please fix your user!"
    exit 1
-else
-    LogAction "Initializing Steam home"
-    init_steam_home
 fi
+
+# shellcheck source=scripts/mods/init.sh
+source "/home/steam/server/mods/init.sh"
 
 if ! [ -w "/palworld" ]; then
     LogError "/palworld is not writable."
